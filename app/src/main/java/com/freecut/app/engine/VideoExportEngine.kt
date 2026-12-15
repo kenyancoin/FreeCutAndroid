@@ -1,0 +1,278 @@
+package com.freecut.app.engine
+
+import android.content.ContentValues
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Typeface
+import android.media.MediaScannerConnection
+import android.os.Build
+import android.os.Environment
+import android.os.Handler
+import android.os.Looper
+import android.provider.MediaStore
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.Effect
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.audio.SpeedProvider
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.Presentation
+import androidx.media3.effect.RgbAdjustment
+import androidx.media3.effect.RgbFilter
+import androidx.media3.effect.StaticOverlaySettings
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.DefaultEncoderFactory
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
+import androidx.media3.transformer.Effects
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.ProgressHolder
+import androidx.media3.transformer.Transformer
+import com.freecut.app.data.AspectRatio
+import com.freecut.app.data.AudioTrackItem
+import com.freecut.app.data.FilterType
+import com.freecut.app.data.TextOverlayItem
+import com.freecut.app.data.VideoClip
+import java.io.File
+import java.io.FileInputStream
+
+@OptIn(UnstableApi::class)
+object VideoExportEngine {
+
+    private class ConstantSpeedProvider(speed: Float) : SpeedProvider {
+        private val safeSpeed = speed.coerceIn(0.25f, 4.0f)
+        override fun getSpeed(timeUs: Long): Float = safeSpeed
+        override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
+    }
+
+    fun export(
+        context: Context,
+        clips: List<VideoClip>,
+        textOverlays: List<TextOverlayItem>,
+        music: AudioTrackItem?,
+        aspectRatio: AspectRatio,
+        onProgress: (Float) -> Unit,
+        onSuccess: (String) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (clips.isEmpty()) {
+            onError("Add at least one video clip before exporting.")
+            return
+        }
+
+        val mainHandler = Handler(Looper.getMainLooper())
+        val tempFile = File(context.cacheDir, "freecut_export_${System.currentTimeMillis()}.mp4")
+        if (tempFile.exists()) tempFile.delete()
+
+        val editedItems = clips.map { clip ->
+            val mediaItem = MediaItem.Builder()
+                .setUri(clip.uri)
+                .setClippingConfiguration(
+                    MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(clip.trimStartMs)
+                        .setEndPositionMs(clip.trimEndMs)
+                        .build()
+                )
+                .build()
+
+            val videoEffects = mutableListOf<Effect>()
+            videoEffects.add(
+                Presentation.createForAspectRatio(
+                    aspectRatio.ratio,
+                    Presentation.LAYOUT_SCALE_TO_FIT
+                )
+            )
+            filterToEffect(clip.filter)?.let { videoEffects.add(it) }
+
+            val itemBuilder = EditedMediaItem.Builder(mediaItem)
+                .setEffects(Effects(emptyList(), videoEffects))
+
+            if (clip.speed != 1f) {
+                itemBuilder.setSpeed(ConstantSpeedProvider(clip.speed))
+            } else if (clip.volume <= 0.01f) {
+                itemBuilder.setRemoveAudio(true)
+            }
+
+            itemBuilder.build()
+        }
+
+        val sequences = mutableListOf<EditedMediaItemSequence>()
+        sequences.add(EditedMediaItemSequence.withAudioAndVideoFrom(editedItems))
+
+        if (music != null) {
+            val musicItem = EditedMediaItem.Builder(MediaItem.fromUri(music.uri)).build()
+            val musicSequence = EditedMediaItemSequence.withAudioFrom(listOf(musicItem))
+                .buildUpon()
+                .setIsLooping(true)
+                .build()
+            sequences.add(musicSequence)
+        }
+
+        // Apply composition-wide text overlays using BitmapOverlay
+        val compEffects = if (textOverlays.isNotEmpty()) {
+            val bitmapOverlays = textOverlays.map { item ->
+                val bmp = renderTextBitmap(item.text, item.colorArgb)
+                val ndcY = (1f - (item.verticalFraction * 2f)).coerceIn(-0.88f, 0.88f)
+                val settings = StaticOverlaySettings.Builder()
+                    .setBackgroundFrameAnchor(0f, ndcY)
+                    .setOverlayFrameAnchor(0f, 0f)
+                    .setScale(0.75f, 0.14f)
+                    .build()
+                BitmapOverlay.createStaticBitmapOverlay(bmp, settings)
+            }
+            Effects(emptyList(), listOf(OverlayEffect(bitmapOverlays)))
+        } else {
+            Effects.EMPTY
+        }
+
+        val composition = Composition.Builder(sequences)
+            .setEffects(compEffects)
+            .setHdrMode(Composition.HDR_MODE_TONE_MAP_HDR_TO_SDR_USING_OPEN_GL)
+            .build()
+
+        var isRunning = true
+        val progressHolder = ProgressHolder()
+        var transformer: Transformer? = null
+
+        val progressRunnable = object : Runnable {
+            override fun run() {
+                if (!isRunning) return
+                val t = transformer ?: return
+                val state = t.getProgress(progressHolder)
+                if (state == Transformer.PROGRESS_STATE_AVAILABLE) {
+                    onProgress((progressHolder.progress / 100f).coerceIn(0f, 0.99f))
+                }
+                mainHandler.postDelayed(this, 150)
+            }
+        }
+
+        transformer = Transformer.Builder(context)
+            .setVideoMimeType(MimeTypes.VIDEO_H264)
+            .setAudioMimeType(MimeTypes.AUDIO_AAC)
+            .setEncoderFactory(
+                DefaultEncoderFactory.Builder(context)
+                    .setEnableFallback(true)
+                    .build()
+            )
+            .addListener(object : Transformer.Listener {
+                override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                    isRunning = false
+                    mainHandler.removeCallbacks(progressRunnable)
+                    onProgress(1f)
+                    try {
+                        val savedLocation = saveToGallery(context, tempFile)
+                        tempFile.delete()
+                        onSuccess(savedLocation)
+                    } catch (e: Exception) {
+                        onError("Export rendered, but failed saving to Gallery: ${e.message}")
+                    }
+                }
+
+                override fun onError(
+                    composition: Composition,
+                    exportResult: ExportResult,
+                    exportException: ExportException
+                ) {
+                    isRunning = false
+                    mainHandler.removeCallbacks(progressRunnable)
+                    tempFile.delete()
+                    onError(exportException.localizedMessage ?: "Video export failed.")
+                }
+            })
+            .build()
+
+        transformer.start(composition, tempFile.absolutePath)
+        mainHandler.post(progressRunnable)
+    }
+
+    private fun filterToEffect(filter: FilterType): Effect? = when (filter) {
+        FilterType.NONE -> null
+        FilterType.GRAYSCALE -> RgbFilter.createGrayscaleFilter()
+        FilterType.WARM_SUNSET -> RgbAdjustment.Builder()
+            .setRedScale(1.22f)
+            .setGreenScale(1.04f)
+            .setBlueScale(0.78f)
+            .build()
+        FilterType.VIVID_NATURE -> RgbAdjustment.Builder()
+            .setRedScale(0.95f)
+            .setGreenScale(1.18f)
+            .setBlueScale(1.02f)
+            .build()
+        FilterType.COOL_SNOW -> RgbAdjustment.Builder()
+            .setRedScale(0.86f)
+            .setGreenScale(1.02f)
+            .setBlueScale(1.24f)
+            .build()
+    }
+
+    private fun renderTextBitmap(text: String, colorArgb: Int): Bitmap {
+        val width = 900
+        val height = 180
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+
+        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.argb(220, 0, 0, 0)
+            textSize = 68f
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            style = Paint.Style.STROKE
+            strokeWidth = 10f
+        }
+        val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = colorArgb
+            textSize = 68f
+            textAlign = Paint.Align.CENTER
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            style = Paint.Style.FILL
+        }
+
+        val y = height / 2f - (fillPaint.descent() + fillPaint.ascent()) / 2f
+        canvas.drawText(text, width / 2f, y, strokePaint)
+        canvas.drawText(text, width / 2f, y, fillPaint)
+        return bitmap
+    }
+
+    private fun saveToGallery(context: Context, sourceFile: File): String {
+        val fileName = "FreeCut_${System.currentTimeMillis()}.mp4"
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val values = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, fileName)
+                put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/FreeCut")
+                put(MediaStore.Video.Media.IS_PENDING, 1)
+            }
+            val resolver = context.contentResolver
+            val uri = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                ?: throw IllegalStateException("Could not create MediaStore entry.")
+
+            resolver.openOutputStream(uri)?.use { out ->
+                FileInputStream(sourceFile).use { input ->
+                    input.copyTo(out)
+                }
+            }
+            values.clear()
+            values.put(MediaStore.Video.Media.IS_PENDING, 0)
+            resolver.update(uri, values, null, null)
+            return "Movies/FreeCut/$fileName"
+        } else {
+            @Suppress("DEPRECATION")
+            val moviesDir = File(
+                Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_MOVIES),
+                "FreeCut"
+            )
+            if (!moviesDir.exists()) moviesDir.mkdirs()
+            val destFile = File(moviesDir, fileName)
+            sourceFile.copyTo(destFile, overwrite = true)
+            MediaScannerConnection.scanFile(context, arrayOf(destFile.absolutePath), arrayOf("video/mp4"), null)
+            return destFile.absolutePath
+        }
+    }
+}
