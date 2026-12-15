@@ -6,7 +6,7 @@ plugins {
 
 android {
     namespace = "com.freecut.app"
-    compileSdk = 35
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "com.freecut.app"
