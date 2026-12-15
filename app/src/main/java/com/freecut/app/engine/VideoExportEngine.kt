@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Typeface
 import android.media.MediaScannerConnection
@@ -21,11 +22,14 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
 import androidx.media3.effect.RgbAdjustment
 import androidx.media3.effect.RgbFilter
+import androidx.media3.effect.RgbMatrix
 import androidx.media3.effect.StaticOverlaySettings
+import androidx.media3.effect.TextureOverlay
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.DefaultEncoderFactory
 import androidx.media3.transformer.EditedMediaItem
@@ -38,7 +42,9 @@ import androidx.media3.transformer.Transformer
 import com.freecut.app.data.AspectRatio
 import com.freecut.app.data.AudioTrackItem
 import com.freecut.app.data.FilterType
+import com.freecut.app.data.StickerItem
 import com.freecut.app.data.TextOverlayItem
+import com.freecut.app.data.TransitionType
 import com.freecut.app.data.VideoClip
 import java.io.File
 import java.io.FileInputStream
@@ -52,10 +58,26 @@ object VideoExportEngine {
         override fun getNextSpeedChangeTimeUs(timeUs: Long): Long = C.TIME_UNSET
     }
 
+    private class FadeBlackRgbMatrix(private val clipDurationUs: Long) : RgbMatrix {
+        private val fadeUs = minOf(600_000L, clipDurationUs / 3L).coerceAtLeast(1L)
+        override fun getMatrix(presentationTimeUs: Long, useHdr: Boolean): FloatArray {
+            val fadeIn = (presentationTimeUs.toFloat() / fadeUs).coerceIn(0f, 1f)
+            val fadeOut = ((clipDurationUs - presentationTimeUs).toFloat() / fadeUs).coerceIn(0f, 1f)
+            val s = minOf(fadeIn, fadeOut)
+            return floatArrayOf(
+                s, 0f, 0f, 0f,
+                0f, s, 0f, 0f,
+                0f, 0f, s, 0f,
+                0f, 0f, 0f, 1f
+            )
+        }
+    }
+
     fun export(
         context: Context,
         clips: List<VideoClip>,
         textOverlays: List<TextOverlayItem>,
+        stickers: List<StickerItem>,
         music: AudioTrackItem?,
         aspectRatio: AspectRatio,
         onProgress: (Float) -> Unit,
@@ -90,6 +112,9 @@ object VideoExportEngine {
                 )
             )
             filterToEffect(clip.filter)?.let { videoEffects.add(it) }
+            transitionToEffect(clip.transition, (clip.trimEndMs - clip.trimStartMs) * 1000L)?.let {
+                videoEffects.add(it)
+            }
 
             val itemBuilder = EditedMediaItem.Builder(mediaItem)
                 .setEffects(Effects(emptyList(), videoEffects))
@@ -115,19 +140,32 @@ object VideoExportEngine {
             sequences.add(musicSequence)
         }
 
-        // Apply composition-wide text overlays using BitmapOverlay
-        val compEffects = if (textOverlays.isNotEmpty()) {
-            val bitmapOverlays = textOverlays.map { item ->
-                val bmp = renderTextBitmap(item.text, item.colorArgb)
-                val ndcY = (1f - (item.verticalFraction * 2f)).coerceIn(-0.88f, 0.88f)
-                val settings = StaticOverlaySettings.Builder()
-                    .setBackgroundFrameAnchor(0f, ndcY)
-                    .setOverlayFrameAnchor(0f, 0f)
-                    .setScale(0.75f, 0.14f)
-                    .build()
-                BitmapOverlay.createStaticBitmapOverlay(bmp, settings)
-            }
-            Effects(emptyList(), listOf(OverlayEffect(bitmapOverlays)))
+        val overlays = mutableListOf<TextureOverlay>()
+        textOverlays.forEach { item ->
+            val bmp = renderTextBitmap(item.text, item.colorArgb)
+            val ndcY = (1f - (item.verticalFraction * 2f)).coerceIn(-0.88f, 0.88f)
+            val settings = StaticOverlaySettings.Builder()
+                .setBackgroundFrameAnchor(0f, ndcY)
+                .setOverlayFrameAnchor(0f, 0f)
+                .setScale(0.75f, 0.14f)
+                .build()
+            overlays.add(BitmapOverlay.createStaticBitmapOverlay(bmp, settings))
+        }
+
+        stickers.forEach { sticker ->
+            val bmp = renderStickerBitmap(sticker.emoji)
+            val ndcX = (sticker.xFraction * 2f - 1f).coerceIn(-0.85f, 0.85f)
+            val ndcY = (1f - sticker.yFraction * 2f).coerceIn(-0.85f, 0.85f)
+            val settings = StaticOverlaySettings.Builder()
+                .setBackgroundFrameAnchor(ndcX, ndcY)
+                .setOverlayFrameAnchor(0f, 0f)
+                .setScale(0.22f, 0.22f)
+                .build()
+            overlays.add(BitmapOverlay.createStaticBitmapOverlay(bmp, settings))
+        }
+
+        val compEffects = if (overlays.isNotEmpty()) {
+            Effects(emptyList(), listOf(OverlayEffect(overlays)))
         } else {
             Effects.EMPTY
         }
@@ -212,6 +250,16 @@ object VideoExportEngine {
             .build()
     }
 
+    private fun transitionToEffect(transition: TransitionType, clipDurationUs: Long): Effect? = when (transition) {
+        TransitionType.NONE -> null
+        TransitionType.FADE_BLACK -> FadeBlackRgbMatrix(clipDurationUs)
+        TransitionType.ZOOM_IN -> MatrixTransformation { presentationTimeUs ->
+            val progress = (presentationTimeUs.toFloat() / 650_000f).coerceIn(0f, 1f)
+            val scale = 1.28f - 0.28f * progress
+            Matrix().apply { setScale(scale, scale) }
+        }
+    }
+
     private fun renderTextBitmap(text: String, colorArgb: Int): Bitmap {
         val width = 900
         val height = 180
@@ -237,6 +285,19 @@ object VideoExportEngine {
         val y = height / 2f - (fillPaint.descent() + fillPaint.ascent()) / 2f
         canvas.drawText(text, width / 2f, y, strokePaint)
         canvas.drawText(text, width / 2f, y, fillPaint)
+        return bitmap
+    }
+
+    private fun renderStickerBitmap(emoji: String): Bitmap {
+        val size = 256
+        val bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            textSize = 156f
+            textAlign = Paint.Align.CENTER
+        }
+        val y = size / 2f - (paint.descent() + paint.ascent()) / 2f
+        canvas.drawText(emoji, size / 2f, y, paint)
         return bitmap
     }
 

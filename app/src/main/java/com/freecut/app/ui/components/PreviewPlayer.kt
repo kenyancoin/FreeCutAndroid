@@ -17,10 +17,12 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shadow
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -37,6 +39,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.freecut.app.data.EditorUiState
 import com.freecut.app.data.FilterType
+import com.freecut.app.data.TransitionType
 import kotlinx.coroutines.delay
 
 @OptIn(UnstableApi::class)
@@ -72,7 +75,6 @@ fun PreviewPlayer(
         }
     }
 
-    // Update video playlist when clips are added, split, deleted, or reordered
     val playlistKey = remember(uiState.clips) {
         uiState.clips.map { Triple(it.id, it.trimStartMs, it.trimEndMs) }
     }
@@ -92,7 +94,6 @@ fun PreviewPlayer(
         videoPlayer.prepare()
     }
 
-    // Update background music
     LaunchedEffect(uiState.music?.uri) {
         val music = uiState.music
         if (music == null) {
@@ -108,7 +109,6 @@ fun PreviewPlayer(
         uiState.music?.let { musicPlayer.volume = it.volume }
     }
 
-    // Sync active clip speed & volume
     val activePos = layout.firstOrNull { uiState.playheadMs in it.startMs..it.endMs }
         ?: layout.lastOrNull()
 
@@ -119,7 +119,6 @@ fun PreviewPlayer(
         }
     }
 
-    // Seek when user scrubs while paused
     LaunchedEffect(uiState.playheadMs, uiState.isPlaying, layout) {
         if (!uiState.isPlaying && layout.isNotEmpty()) {
             val targetIdx = layout.indexOfFirst {
@@ -132,7 +131,6 @@ fun PreviewPlayer(
         }
     }
 
-    // Play / Pause control + live playhead ticker
     LaunchedEffect(uiState.isPlaying, playlistKey) {
         if (uiState.isPlaying && currentLayout.isNotEmpty()) {
             videoPlayer.play()
@@ -156,6 +154,26 @@ fun PreviewPlayer(
         } else {
             videoPlayer.pause()
             musicPlayer.pause()
+        }
+    }
+
+    // Live transition preview helpers
+    var fadeAlpha = 0f
+    var zoomScale = 1f
+    if (activePos != null) {
+        val elapsedInClip = (uiState.playheadMs - activePos.startMs).coerceAtLeast(0L)
+        val remainingInClip = (activePos.endMs - uiState.playheadMs).coerceAtLeast(0L)
+        when (activePos.clip.transition) {
+            TransitionType.FADE_BLACK -> {
+                val fadeIn = (elapsedInClip / 600f).coerceIn(0f, 1f)
+                val fadeOut = (remainingInClip / 600f).coerceIn(0f, 1f)
+                fadeAlpha = (1f - minOf(fadeIn, fadeOut)).coerceIn(0f, 0.95f)
+            }
+            TransitionType.ZOOM_IN -> {
+                val p = (elapsedInClip / 650f).coerceIn(0f, 1f)
+                zoomScale = 1.28f - 0.28f * p
+            }
+            TransitionType.NONE -> Unit
         }
     }
 
@@ -196,7 +214,12 @@ fun PreviewPlayer(
                 )
             } else {
                 AndroidView(
-                    modifier = Modifier.fillMaxSize(),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .graphicsLayer {
+                            scaleX = zoomScale
+                            scaleY = zoomScale
+                        },
                     factory = { ctx ->
                         PlayerView(ctx).apply {
                             useController = false
@@ -209,17 +232,30 @@ fun PreviewPlayer(
                     }
                 )
 
-                // Lightweight live preview filter tint (full GPU LUT runs in VideoExportEngine)
                 if (previewTint != Color.Transparent) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(previewTint)
-                    )
+                    Box(modifier = Modifier.fillMaxSize().background(previewTint))
+                }
+                if (fadeAlpha > 0f) {
+                    Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = fadeAlpha)))
                 }
             }
 
-            // Live Text Overlays at current playhead
+            // Live Stickers
+            uiState.stickers
+                .filter { uiState.playheadMs in it.startMs..it.endMs }
+                .forEach { sticker ->
+                    val align = BiasAlignment(
+                        horizontalBias = (sticker.xFraction * 2f - 1f).coerceIn(-0.9f, 0.9f),
+                        verticalBias = (sticker.yFraction * 2f - 1f).coerceIn(-0.9f, 0.9f)
+                    )
+                    Text(
+                        text = sticker.emoji,
+                        fontSize = 44.sp,
+                        modifier = Modifier.align(align)
+                    )
+                }
+
+            // Live Text Overlays
             uiState.textOverlays
                 .filter { uiState.playheadMs in it.startMs..it.endMs }
                 .forEach { overlay ->
@@ -234,12 +270,7 @@ fun PreviewPlayer(
                         fontSize = overlay.fontSizeSp.sp,
                         fontWeight = FontWeight.ExtraBold,
                         textAlign = TextAlign.Center,
-                        style = TextStyle(
-                            shadow = Shadow(
-                                color = Color.Black,
-                                blurRadius = 10f
-                            )
-                        ),
+                        style = TextStyle(shadow = Shadow(color = Color.Black, blurRadius = 10f)),
                         modifier = Modifier
                             .align(align)
                             .padding(horizontal = 16.dp, vertical = 28.dp)

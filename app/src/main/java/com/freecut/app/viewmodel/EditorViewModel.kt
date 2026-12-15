@@ -10,7 +10,9 @@ import com.freecut.app.data.AspectRatio
 import com.freecut.app.data.AudioTrackItem
 import com.freecut.app.data.EditorUiState
 import com.freecut.app.data.FilterType
+import com.freecut.app.data.StickerItem
 import com.freecut.app.data.TextOverlayItem
+import com.freecut.app.data.TransitionType
 import com.freecut.app.data.VideoClip
 import com.freecut.app.engine.VideoExportEngine
 import kotlinx.coroutines.Dispatchers
@@ -47,7 +49,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     state.copy(
                         clips = state.clips + newClips,
                         selectedClipId = newClips.first().id,
-                        selectedTextId = null
+                        selectedTextId = null,
+                        selectedStickerId = null
                     )
                 }
             }
@@ -70,11 +73,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectClip(clipId: String?) {
-        _uiState.update { it.copy(selectedClipId = clipId, selectedTextId = null) }
+        _uiState.update { it.copy(selectedClipId = clipId, selectedTextId = null, selectedStickerId = null) }
     }
 
     fun selectText(textId: String?) {
-        _uiState.update { it.copy(selectedTextId = textId, selectedClipId = null) }
+        _uiState.update { it.copy(selectedTextId = textId, selectedClipId = null, selectedStickerId = null) }
+    }
+
+    fun selectSticker(stickerId: String?) {
+        _uiState.update { it.copy(selectedStickerId = stickerId, selectedClipId = null, selectedTextId = null) }
     }
 
     fun setAspectRatio(ratio: AspectRatio) {
@@ -120,6 +127,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 trimStartMs = sourceSplitMs,
                 trimEndMs = orig.trimEndMs,
                 filter = orig.filter,
+                transition = orig.transition,
                 volume = orig.volume,
                 speed = orig.speed
             )
@@ -142,15 +150,19 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                         clips = remaining,
                         selectedClipId = null,
                         isPlaying = false,
-                        playheadMs = state.playheadMs.coerceAtMost(
-                            remaining.sumOf { it.clipDurationMs }
-                        )
+                        playheadMs = state.playheadMs.coerceAtMost(remaining.sumOf { it.clipDurationMs })
                     )
                 }
                 state.selectedTextId != null -> {
                     state.copy(
                         textOverlays = state.textOverlays.filterNot { it.id == state.selectedTextId },
                         selectedTextId = null
+                    )
+                }
+                state.selectedStickerId != null -> {
+                    state.copy(
+                        stickers = state.stickers.filterNot { it.id == state.selectedStickerId },
+                        selectedStickerId = null
                     )
                 }
                 else -> state
@@ -172,10 +184,33 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         }
     }
 
+    fun updateSelectedTrim(trimStartMs: Long, trimEndMs: Long) {
+        _uiState.update { state ->
+            val id = state.selectedClipId ?: return@update state
+            state.copy(
+                isPlaying = false,
+                clips = state.clips.map { clip ->
+                    if (clip.id == id) {
+                        val safeStart = trimStartMs.coerceIn(0L, (clip.sourceDurationMs - 500L).coerceAtLeast(0L))
+                        val safeEnd = trimEndMs.coerceIn((safeStart + 500L).coerceAtMost(clip.sourceDurationMs), clip.sourceDurationMs)
+                        clip.copy(trimStartMs = safeStart, trimEndMs = safeEnd)
+                    } else clip
+                }
+            )
+        }
+    }
+
     fun updateSelectedFilter(filter: FilterType) {
         _uiState.update { state ->
             val id = state.selectedClipId ?: return@update state
             state.copy(clips = state.clips.map { if (it.id == id) it.copy(filter = filter) else it })
+        }
+    }
+
+    fun updateSelectedTransition(transition: TransitionType) {
+        _uiState.update { state ->
+            val id = state.selectedClipId ?: return@update state
+            state.copy(clips = state.clips.map { if (it.id == id) it.copy(transition = transition) else it })
         }
     }
 
@@ -207,7 +242,39 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             state.copy(
                 textOverlays = state.textOverlays + item,
                 selectedTextId = item.id,
-                selectedClipId = null
+                selectedClipId = null,
+                selectedStickerId = null
+            )
+        }
+    }
+
+    fun addSticker(emoji: String, durationMs: Long = 3000L) {
+        _uiState.update { state ->
+            val start = state.playheadMs
+            val item = StickerItem(
+                emoji = emoji,
+                startMs = start,
+                endMs = start + durationMs.coerceAtLeast(500L)
+            )
+            state.copy(
+                stickers = state.stickers + item,
+                selectedStickerId = item.id,
+                selectedClipId = null,
+                selectedTextId = null
+            )
+        }
+    }
+
+    fun updateSelectedStickerPosition(xFraction: Float, yFraction: Float) {
+        _uiState.update { state ->
+            val id = state.selectedStickerId ?: return@update state
+            state.copy(
+                stickers = state.stickers.map {
+                    if (it.id == id) it.copy(
+                        xFraction = xFraction.coerceIn(0.1f, 0.9f),
+                        yFraction = yFraction.coerceIn(0.1f, 0.9f)
+                    ) else it
+                }
             )
         }
     }
@@ -222,6 +289,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             context = getApplication(),
             clips = current.clips,
             textOverlays = current.textOverlays,
+            stickers = current.stickers,
             music = current.music,
             aspectRatio = current.aspectRatio,
             onProgress = { progress ->

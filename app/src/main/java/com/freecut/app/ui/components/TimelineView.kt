@@ -34,12 +34,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.freecut.app.data.EditorUiState
+import com.freecut.app.data.TransitionType
 
 @Composable
 fun TimelineView(
     uiState: EditorUiState,
     onSelectClip: (String) -> Unit,
     onSelectText: (String) -> Unit,
+    onSelectSticker: (String) -> Unit,
     onScrubPlayhead: (Long) -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -55,7 +57,6 @@ fun TimelineView(
             .background(Color(0xFF111116))
             .padding(horizontal = 12.dp, vertical = 8.dp)
     ) {
-        // Scrubbing Slider + Zoom Slider
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -90,11 +91,10 @@ fun TimelineView(
 
         Spacer(modifier = Modifier.height(4.dp))
 
-        // Scrollable Multi-Track Timeline
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(146.dp)
+                .height(152.dp)
                 .horizontalScroll(scrollState)
         ) {
             Box(modifier = Modifier.width(timelineWidthDp).fillMaxHeight()) {
@@ -105,11 +105,7 @@ fun TimelineView(
                         for (sec in 0..maxSec) {
                             Box(modifier = Modifier.width(dpPerSecond.dp)) {
                                 if (sec % 2 == 0) {
-                                    Text(
-                                        text = "${sec}s",
-                                        color = Color(0xFF777788),
-                                        fontSize = 10.sp
-                                    )
+                                    Text("${sec}s", color = Color(0xFF777788), fontSize = 10.sp)
                                 }
                             }
                         }
@@ -135,6 +131,7 @@ fun TimelineView(
                             val isSelected = pos.clip.id == uiState.selectedClipId
                             val startDp = (pos.startMs / 1000f * dpPerSecond).dp
                             val widthDp = ((pos.endMs - pos.startMs) / 1000f * dpPerSecond).coerceAtLeast(36f).dp
+                            val transTag = if (pos.clip.transition != TransitionType.NONE) " • ${pos.clip.transition.label}" else ""
 
                             Box(
                                 modifier = Modifier
@@ -142,9 +139,7 @@ fun TimelineView(
                                     .width(widthDp)
                                     .height(44.dp)
                                     .clip(RoundedCornerShape(7.dp))
-                                    .background(
-                                        if (isSelected) Color(0xFF113C47) else Color(0xFF232B38)
-                                    )
+                                    .background(if (isSelected) Color(0xFF113C47) else Color(0xFF232B38))
                                     .border(
                                         width = if (isSelected) 2.dp else 1.dp,
                                         color = if (isSelected) Color(0xFF00E5FF) else Color(0xFF3E4C5E),
@@ -164,7 +159,7 @@ fun TimelineView(
                                         overflow = TextOverflow.Ellipsis
                                     )
                                     Text(
-                                        text = "${String.format("%.1f", pos.clip.clipDurationMs / 1000f)}s • ${pos.clip.filter.label}",
+                                        text = "${String.format("%.1f", pos.clip.clipDurationMs / 1000f)}s • ${pos.clip.filter.label}$transTag",
                                         color = Color(0xFF9898AA),
                                         fontSize = 9.sp,
                                         maxLines = 1
@@ -176,17 +171,17 @@ fun TimelineView(
 
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    // TEXT TRACK
+                    // TEXT & STICKERS TRACK
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(32.dp)
+                            .height(34.dp)
                             .clip(RoundedCornerShape(6.dp))
                             .background(Color(0xFF171720))
                     ) {
-                        if (uiState.textOverlays.isEmpty()) {
+                        if (uiState.textOverlays.isEmpty() && uiState.stickers.isEmpty()) {
                             Text(
-                                text = "TEXT",
+                                text = "TEXT & STICKERS",
                                 color = Color(0xFF555566),
                                 fontSize = 10.sp,
                                 modifier = Modifier.align(Alignment.CenterStart).padding(start = 12.dp)
@@ -198,7 +193,7 @@ fun TimelineView(
                             val widthDp = ((txt.endMs - txt.startMs) / 1000f * dpPerSecond).coerceAtLeast(36f).dp
                             Box(
                                 modifier = Modifier
-                                    .offset(x = startDp, y = 2.dp)
+                                    .offset(x = startDp, y = 3.dp)
                                     .width(widthDp)
                                     .height(28.dp)
                                     .clip(RoundedCornerShape(6.dp))
@@ -212,13 +207,31 @@ fun TimelineView(
                                     .padding(horizontal = 6.dp),
                                 contentAlignment = Alignment.CenterStart
                             ) {
-                                Text(
-                                    text = txt.text,
-                                    color = Color.White,
-                                    fontSize = 10.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Text(txt.text, color = Color.White, fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            }
+                        }
+
+                        uiState.stickers.forEach { stk ->
+                            val isSelected = stk.id == uiState.selectedStickerId
+                            val startDp = (stk.startMs / 1000f * dpPerSecond).dp
+                            val widthDp = ((stk.endMs - stk.startMs) / 1000f * dpPerSecond).coerceAtLeast(36f).dp
+                            Box(
+                                modifier = Modifier
+                                    .offset(x = startDp, y = 3.dp)
+                                    .width(widthDp)
+                                    .height(28.dp)
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(Color(0xFF5A2B3C))
+                                    .border(
+                                        width = if (isSelected) 2.dp else 1.dp,
+                                        color = if (isSelected) Color.White else Color(0xFFFF6B9D),
+                                        shape = RoundedCornerShape(6.dp)
+                                    )
+                                    .clickable { onSelectSticker(stk.id) }
+                                    .padding(horizontal = 6.dp),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                Text(stk.emoji, fontSize = 13.sp, maxLines = 1)
                             }
                         }
                     }
@@ -253,19 +266,13 @@ fun TimelineView(
                                     .padding(horizontal = 8.dp),
                                 contentAlignment = Alignment.CenterStart
                             ) {
-                                Text(
-                                    text = "🎵 ${music.name}",
-                                    color = Color(0xFFB7E4C7),
-                                    fontSize = 10.sp,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
+                                Text("🎵 ${music.name}", color = Color(0xFFB7E4C7), fontSize = 10.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
                         }
                     }
                 }
 
-                // White Playhead Line
+                // Playhead Line
                 val playheadX = (uiState.playheadMs / 1000f * dpPerSecond).dp
                 Box(
                     modifier = Modifier

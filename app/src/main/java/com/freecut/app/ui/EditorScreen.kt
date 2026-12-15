@@ -25,16 +25,19 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.BlurOn
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.ContentCut
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.EmojiEmotions
 import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Title
+import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -46,6 +49,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RangeSlider
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -67,11 +71,12 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.freecut.app.data.AspectRatio
 import com.freecut.app.data.FilterType
+import com.freecut.app.data.TransitionType
 import com.freecut.app.ui.components.PreviewPlayer
 import com.freecut.app.ui.components.TimelineView
 import com.freecut.app.viewmodel.EditorViewModel
 
-private enum class ActivePanel { NONE, FILTER, SPEED, VOLUME }
+private enum class ActivePanel { NONE, TRIM, FILTER, TRANSITION, SPEED, VOLUME, STICKER_POS }
 
 @Composable
 fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
@@ -79,6 +84,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
     var activePanel by remember { mutableStateOf(ActivePanel.NONE) }
     var showRatioMenu by remember { mutableStateOf(false) }
     var showTextDialog by remember { mutableStateOf(false) }
+    var showStickerDialog by remember { mutableStateOf(false) }
     var newTextValue by remember { mutableStateOf("") }
     var selectedTextColor by remember { mutableIntStateOf(AndroidColor.WHITE) }
 
@@ -91,6 +97,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
     ) { uri -> uri?.let { viewModel.setBackgroundMusic(it) } }
 
     val selectedClip = uiState.clips.firstOrNull { it.id == uiState.selectedClipId }
+    val selectedSticker = uiState.stickers.firstOrNull { it.id == uiState.selectedStickerId }
 
     Column(
         modifier = Modifier
@@ -98,7 +105,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
             .background(Color(0xFF07070A))
             .systemBarsPadding()
     ) {
-        // Top App Bar
+        // Top Bar
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -107,44 +114,26 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            Text(
-                text = "FreeCut",
-                color = Color(0xFF00E5FF),
-                fontSize = 18.sp,
-                fontWeight = FontWeight.ExtraBold
-            )
+            Text("FreeCut", color = Color(0xFF00E5FF), fontSize = 18.sp, fontWeight = FontWeight.ExtraBold)
 
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Box {
                     TextButton(onClick = { showRatioMenu = true }) {
                         Text(uiState.aspectRatio.label, color = Color.White, fontSize = 12.sp)
                     }
-                    DropdownMenu(
-                        expanded = showRatioMenu,
-                        onDismissRequest = { showRatioMenu = false }
-                    ) {
+                    DropdownMenu(expanded = showRatioMenu, onDismissRequest = { showRatioMenu = false }) {
                         AspectRatio.entries.forEach { ratio ->
                             DropdownMenuItem(
                                 text = { Text(ratio.label) },
-                                onClick = {
-                                    viewModel.setAspectRatio(ratio)
-                                    showRatioMenu = false
-                                }
+                                onClick = { viewModel.setAspectRatio(ratio); showRatioMenu = false }
                             )
                         }
                     }
                 }
 
-                IconButton(
-                    onClick = {
-                        videoPicker.launch(
-                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
-                        )
-                    }
-                ) {
+                IconButton(onClick = {
+                    videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly))
+                }) {
                     Icon(Icons.Default.Add, contentDescription = "Add Video", tint = Color.White)
                 }
 
@@ -155,10 +144,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                 Button(
                     onClick = { viewModel.exportVideo() },
                     enabled = uiState.clips.isNotEmpty() && !uiState.isExporting,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF00E5FF),
-                        contentColor = Color.Black
-                    ),
+                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF00E5FF), contentColor = Color.Black),
                     shape = RoundedCornerShape(10.dp)
                 ) {
                     Text("Export", fontWeight = FontWeight.Bold, fontSize = 13.sp)
@@ -166,40 +152,26 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
             }
         }
 
-        // Video Preview Canvas
+        // Preview Canvas
         PreviewPlayer(
             uiState = uiState,
             onPlayheadChanged = { viewModel.updatePlayhead(it) },
-            onPlaybackEnded = {
-                viewModel.setPlaying(false)
-                viewModel.updatePlayhead(0L)
-            },
-            modifier = Modifier
-                .weight(1f)
-                .padding(12.dp)
+            onPlaybackEnded = { viewModel.setPlaying(false); viewModel.updatePlayhead(0L) },
+            modifier = Modifier.weight(1f).padding(12.dp)
         )
 
         // Transport Controls
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 6.dp),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            IconButton(onClick = {
-                viewModel.setPlaying(false)
-                viewModel.updatePlayhead(0L)
-            }) {
+            IconButton(onClick = { viewModel.setPlaying(false); viewModel.updatePlayhead(0L) }) {
                 Icon(Icons.Default.SkipPrevious, contentDescription = "Restart", tint = Color.White)
             }
-
             IconButton(
                 onClick = { if (uiState.clips.isNotEmpty()) viewModel.togglePlay() },
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(CircleShape)
-                    .background(Color(0xFF00E5FF))
+                modifier = Modifier.size(44.dp).clip(CircleShape).background(Color(0xFF00E5FF))
             ) {
                 Icon(
                     imageVector = if (uiState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
@@ -207,9 +179,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                     tint = Color.Black
                 )
             }
-
             Spacer(modifier = Modifier.width(12.dp))
-
             Text(
                 text = "${formatMs(uiState.playheadMs)} / ${formatMs(uiState.totalDurationMs)}",
                 color = Color(0xFF00E5FF),
@@ -223,13 +193,14 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
             uiState = uiState,
             onSelectClip = { viewModel.selectClip(it) },
             onSelectText = { viewModel.selectText(it) },
-            onScrubPlayhead = {
-                viewModel.setPlaying(false)
-                viewModel.updatePlayhead(it)
-            }
+            onSelectSticker = {
+                viewModel.selectSticker(it)
+                activePanel = ActivePanel.STICKER_POS
+            },
+            onScrubPlayhead = { viewModel.setPlaying(false); viewModel.updatePlayhead(it) }
         )
 
-        // Contextual Sub-Panel (Filters / Speed / Volume)
+        // Contextual Sub-Panel
         if (activePanel != ActivePanel.NONE) {
             Column(
                 modifier = Modifier
@@ -238,9 +209,28 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                     .padding(horizontal = 14.dp, vertical = 10.dp)
             ) {
                 when (activePanel) {
+                    ActivePanel.TRIM -> {
+                        if (selectedClip == null) {
+                            Text("Select a video clip on the timeline to trim it.", color = Color(0xFF9898AA), fontSize = 12.sp)
+                        } else {
+                            Text(
+                                text = "Trim: ${formatMs(selectedClip.trimStartMs)} — ${formatMs(selectedClip.trimEndMs)}",
+                                color = Color.White,
+                                fontSize = 12.sp
+                            )
+                            RangeSlider(
+                                value = selectedClip.trimStartMs.toFloat()..selectedClip.trimEndMs.toFloat(),
+                                valueRange = 0f..selectedClip.sourceDurationMs.toFloat().coerceAtLeast(500f),
+                                onValueChange = { range ->
+                                    viewModel.updateSelectedTrim(range.start.toLong(), range.endInclusive.toLong())
+                                }
+                            )
+                        }
+                    }
+
                     ActivePanel.FILTER -> {
                         if (selectedClip == null) {
-                            Text("Select a video clip on the timeline first.", color = Color(0xFF9898AA), fontSize = 12.sp)
+                            Text("Select a video clip first.", color = Color(0xFF9898AA), fontSize = 12.sp)
                         } else {
                             Row(
                                 modifier = Modifier.horizontalScroll(rememberScrollState()),
@@ -257,9 +247,25 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                         }
                     }
 
+                    ActivePanel.TRANSITION -> {
+                        if (selectedClip == null) {
+                            Text("Select a video clip first.", color = Color(0xFF9898AA), fontSize = 12.sp)
+                        } else {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TransitionType.entries.forEach { trans ->
+                                    FilterChip(
+                                        selected = selectedClip.transition == trans,
+                                        onClick = { viewModel.updateSelectedTransition(trans) },
+                                        label = { Text(trans.label, fontSize = 12.sp) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     ActivePanel.SPEED -> {
                         if (selectedClip == null) {
-                            Text("Select a video clip on the timeline first.", color = Color(0xFF9898AA), fontSize = 12.sp)
+                            Text("Select a video clip first.", color = Color(0xFF9898AA), fontSize = 12.sp)
                         } else {
                             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 listOf(0.5f, 1.0f, 1.5f, 2.0f).forEach { spd ->
@@ -276,10 +282,7 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                     ActivePanel.VOLUME -> {
                         if (selectedClip != null) {
                             Text("Clip Volume: ${(selectedClip.volume * 100).toInt()}%", color = Color.White, fontSize = 12.sp)
-                            Slider(
-                                value = selectedClip.volume,
-                                onValueChange = { viewModel.updateSelectedVolume(it) }
-                            )
+                            Slider(value = selectedClip.volume, onValueChange = { viewModel.updateSelectedVolume(it) })
                         }
                         uiState.music?.let { music ->
                             Row(
@@ -292,13 +295,28 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                                     Text("Remove", color = Color(0xFFFF4757), fontSize = 12.sp)
                                 }
                             }
-                            Slider(
-                                value = music.volume,
-                                onValueChange = { viewModel.updateMusicVolume(it) }
-                            )
+                            Slider(value = music.volume, onValueChange = { viewModel.updateMusicVolume(it) })
                         }
                         if (selectedClip == null && uiState.music == null) {
-                            Text("Select a clip or add background music to adjust volume.", color = Color(0xFF9898AA), fontSize = 12.sp)
+                            Text("Select a clip or add background music.", color = Color(0xFF9898AA), fontSize = 12.sp)
+                        }
+                    }
+
+                    ActivePanel.STICKER_POS -> {
+                        if (selectedSticker == null) {
+                            Text("Tap a sticker on the timeline to move it.", color = Color(0xFF9898AA), fontSize = 12.sp)
+                        } else {
+                            Text("Move Sticker ${selectedSticker.emoji}", color = Color.White, fontSize = 12.sp)
+                            Slider(
+                                value = selectedSticker.xFraction,
+                                valueRange = 0.1f..0.9f,
+                                onValueChange = { x -> viewModel.updateSelectedStickerPosition(x, selectedSticker.yFraction) }
+                            )
+                            Slider(
+                                value = selectedSticker.yFraction,
+                                valueRange = 0.1f..0.9f,
+                                onValueChange = { y -> viewModel.updateSelectedStickerPosition(selectedSticker.xFraction, y) }
+                            )
                         }
                     }
 
@@ -314,12 +332,19 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
                 .background(Color(0xFF111116))
                 .horizontalScroll(rememberScrollState())
                 .padding(horizontal = 10.dp, vertical = 10.dp),
-            horizontalArrangement = Arrangement.spacedBy(16.dp)
+            horizontalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             ToolButton("Split", Icons.Default.ContentCut) { viewModel.splitClipAtPlayhead() }
+            ToolButton("Trim", Icons.Default.Tune, activePanel == ActivePanel.TRIM) {
+                activePanel = if (activePanel == ActivePanel.TRIM) ActivePanel.NONE else ActivePanel.TRIM
+            }
+            ToolButton("Transition", Icons.Default.BlurOn, activePanel == ActivePanel.TRANSITION) {
+                activePanel = if (activePanel == ActivePanel.TRANSITION) ActivePanel.NONE else ActivePanel.TRANSITION
+            }
             ToolButton("Filter", Icons.Default.AutoAwesome, activePanel == ActivePanel.FILTER) {
                 activePanel = if (activePanel == ActivePanel.FILTER) ActivePanel.NONE else ActivePanel.FILTER
             }
+            ToolButton("Sticker", Icons.Default.EmojiEmotions) { showStickerDialog = true }
             ToolButton("Text", Icons.Default.Title) { showTextDialog = true }
             ToolButton("Speed", Icons.Default.Speed, activePanel == ActivePanel.SPEED) {
                 activePanel = if (activePanel == ActivePanel.SPEED) ActivePanel.NONE else ActivePanel.SPEED
@@ -331,6 +356,38 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
             ToolButton("Right", Icons.Default.ChevronRight) { viewModel.moveSelectedClip(1) }
             ToolButton("Delete", Icons.Default.Delete, tint = Color(0xFFFF4757)) { viewModel.deleteSelected() }
         }
+    }
+
+    // Sticker Picker Dialog
+    if (showStickerDialog) {
+        AlertDialog(
+            onDismissRequest = { showStickerDialog = false },
+            title = { Text("Add Sticker") },
+            text = {
+                Row(
+                    modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    listOf("🔥", "😂", "❤️", "✨", "🎬", "💯", "👑", "🚀").forEach { emoji ->
+                        Text(
+                            text = emoji,
+                            fontSize = 32.sp,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .clickable {
+                                    viewModel.addSticker(emoji)
+                                    activePanel = ActivePanel.STICKER_POS
+                                    showStickerDialog = false
+                                }
+                                .padding(6.dp)
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showStickerDialog = false }) { Text("Close") }
+            }
+        )
     }
 
     // Add Text Overlay Dialog
@@ -377,17 +434,13 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         )
     }
 
-    // Export Progress Dialog
     if (uiState.isExporting) {
         AlertDialog(
             onDismissRequest = {},
             title = { Text("Rendering Video...") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    LinearProgressIndicator(
-                        progress = { uiState.exportProgress },
-                        modifier = Modifier.fillMaxWidth()
-                    )
+                    LinearProgressIndicator(progress = { uiState.exportProgress }, modifier = Modifier.fillMaxWidth())
                     Text("${(uiState.exportProgress * 100).toInt()}% complete")
                 }
             },
@@ -395,7 +448,6 @@ fun EditorScreen(viewModel: EditorViewModel = viewModel()) {
         )
     }
 
-    // Status / Export Result Dialog
     uiState.statusMessage?.let { msg ->
         AlertDialog(
             onDismissRequest = { viewModel.clearStatus() },
