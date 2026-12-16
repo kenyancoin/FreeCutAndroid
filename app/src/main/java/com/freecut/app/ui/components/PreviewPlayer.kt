@@ -14,8 +14,10 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.BiasAlignment
 import androidx.compose.ui.Modifier
@@ -25,6 +27,8 @@ import androidx.compose.ui.graphics.Shadow
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
@@ -38,8 +42,10 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.freecut.app.data.EditorUiState
-import com.freecut.app.data.FilterType
+import com.freecut.app.data.FitMode
+import com.freecut.app.data.TextStylePreset
 import com.freecut.app.data.TransitionType
+import com.freecut.app.engine.VideoExportEngine
 import kotlinx.coroutines.delay
 
 @OptIn(UnstableApi::class)
@@ -111,12 +117,27 @@ fun PreviewPlayer(
 
     val activePos = layout.firstOrNull { uiState.playheadMs in it.startMs..it.endMs }
         ?: layout.lastOrNull()
+    val activeClip = activePos?.clip
 
-    LaunchedEffect(activePos?.clip?.id, activePos?.clip?.speed, activePos?.clip?.volume) {
-        activePos?.clip?.let { clip ->
+    LaunchedEffect(activeClip?.id, activeClip?.speed, activeClip?.volume) {
+        activeClip?.let { clip ->
             videoPlayer.playbackParameters = PlaybackParameters(clip.speed)
             videoPlayer.volume = clip.volume
         }
+    }
+
+    // Live GPU preview for Filters & Adjustments
+    var appliedEffectsOnce by remember { mutableStateOf(false) }
+    LaunchedEffect(activeClip?.id, activeClip?.filter, activeClip?.adjustments) {
+        val clip = activeClip ?: return@LaunchedEffect
+        val effects = VideoExportEngine.buildColorAndFilterEffects(clip)
+        if (effects.isEmpty() && !appliedEffectsOnce) return@LaunchedEffect
+        delay(120)
+        try {
+            videoPlayer.setVideoEffects(effects)
+            videoPlayer.prepare()
+            appliedEffectsOnce = true
+        } catch (_: Throwable) { }
     }
 
     LaunchedEffect(uiState.playheadMs, uiState.isPlaying, layout) {
@@ -157,32 +178,23 @@ fun PreviewPlayer(
         }
     }
 
-    // Live transition preview helpers
     var fadeAlpha = 0f
     var zoomScale = 1f
     if (activePos != null) {
-        val elapsedInClip = (uiState.playheadMs - activePos.startMs).coerceAtLeast(0L)
-        val remainingInClip = (activePos.endMs - uiState.playheadMs).coerceAtLeast(0L)
+        val elapsed = (uiState.playheadMs - activePos.startMs).coerceAtLeast(0L)
+        val remaining = (activePos.endMs - uiState.playheadMs).coerceAtLeast(0L)
         when (activePos.clip.transition) {
             TransitionType.FADE_BLACK -> {
-                val fadeIn = (elapsedInClip / 600f).coerceIn(0f, 1f)
-                val fadeOut = (remainingInClip / 600f).coerceIn(0f, 1f)
-                fadeAlpha = (1f - minOf(fadeIn, fadeOut)).coerceIn(0f, 0.95f)
+                val fIn = (elapsed / 600f).coerceIn(0f, 1f)
+                val fOut = (remaining / 600f).coerceIn(0f, 1f)
+                fadeAlpha = (1f - minOf(fIn, fOut)).coerceIn(0f, 0.95f)
             }
             TransitionType.ZOOM_IN -> {
-                val p = (elapsedInClip / 650f).coerceIn(0f, 1f)
+                val p = (elapsed / 650f).coerceIn(0f, 1f)
                 zoomScale = 1.28f - 0.28f * p
             }
             TransitionType.NONE -> Unit
         }
-    }
-
-    val previewTint = when (activePos?.clip?.filter) {
-        FilterType.GRAYSCALE -> Color(0x55222222)
-        FilterType.WARM_SUNSET -> Color(0x33FF8822)
-        FilterType.VIVID_NATURE -> Color(0x2800E676)
-        FilterType.COOL_SNOW -> Color(0x3300B0FF)
-        else -> Color.Transparent
     }
 
     Box(
@@ -199,44 +211,56 @@ fun PreviewPlayer(
                 .aspectRatio(uiState.aspectRatio.ratio)
         }
 
+        // Outer Canvas Frame (Background Color + Padding)
         Box(
             modifier = ratioModifier
                 .clip(RoundedCornerShape(12.dp))
-                .background(Color.Black),
+                .background(Color(uiState.canvasBackground.colorHex))
+                .padding(uiState.framePaddingPct.dp),
             contentAlignment = Alignment.Center
         ) {
-            if (uiState.clips.isEmpty()) {
-                Text(
-                    text = "Tap + Video to start editing",
-                    color = Color(0xFF8E8E9E),
-                    fontSize = 14.sp,
-                    textAlign = TextAlign.Center
-                )
-            } else {
-                AndroidView(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .graphicsLayer {
-                            scaleX = zoomScale
-                            scaleY = zoomScale
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clip(RoundedCornerShape(uiState.cornerRadiusDp.dp))
+                    .background(Color.Black),
+                contentAlignment = Alignment.Center
+            ) {
+                if (uiState.clips.isEmpty()) {
+                    Text(
+                        text = "Tap + Video to start editing",
+                        color = Color(0xFF8E8E9E),
+                        fontSize = 14.sp,
+                        textAlign = TextAlign.Center
+                    )
+                } else {
+                    AndroidView(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                scaleX = zoomScale
+                                scaleY = zoomScale
+                            },
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                useController = false
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                player = videoPlayer
+                            }
                         },
-                    factory = { ctx ->
-                        PlayerView(ctx).apply {
-                            useController = false
-                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                            player = videoPlayer
+                        update = { view ->
+                            if (view.player !== videoPlayer) view.player = videoPlayer
+                            view.resizeMode = if (uiState.fitMode == FitMode.FILL) {
+                                AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                            } else {
+                                AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            }
                         }
-                    },
-                    update = { view ->
-                        if (view.player !== videoPlayer) view.player = videoPlayer
-                    }
-                )
+                    )
 
-                if (previewTint != Color.Transparent) {
-                    Box(modifier = Modifier.fillMaxSize().background(previewTint))
-                }
-                if (fadeAlpha > 0f) {
-                    Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = fadeAlpha)))
+                    if (fadeAlpha > 0f) {
+                        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = fadeAlpha)))
+                    }
                 }
             }
 
@@ -255,7 +279,7 @@ fun PreviewPlayer(
                     )
                 }
 
-            // Live Text Overlays
+            // Live Styled Text Overlays
             uiState.textOverlays
                 .filter { uiState.playheadMs in it.startMs..it.endMs }
                 .forEach { overlay ->
@@ -264,16 +288,33 @@ fun PreviewPlayer(
                         overlay.verticalFraction > 0.65f -> Alignment.BottomCenter
                         else -> Alignment.Center
                     }
+                    val pillModifier = if (overlay.style.bgColorHex != null) {
+                        Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(overlay.style.bgColorHex))
+                            .padding(horizontal = 14.dp, vertical = 6.dp)
+                    } else Modifier
+
                     Text(
                         text = overlay.text,
-                        color = Color(overlay.colorArgb),
+                        color = Color(overlay.style.textColorHex),
                         fontSize = overlay.fontSizeSp.sp,
                         fontWeight = FontWeight.ExtraBold,
+                        fontFamily = if (overlay.style == TextStylePreset.CINEMA_SERIF) FontFamily.Serif else FontFamily.Default,
+                        fontStyle = if (overlay.style == TextStylePreset.CINEMA_SERIF) FontStyle.Italic else FontStyle.Normal,
                         textAlign = TextAlign.Center,
-                        style = TextStyle(shadow = Shadow(color = Color.Black, blurRadius = 10f)),
+                        style = if (overlay.style.bgColorHex == null) {
+                            TextStyle(
+                                shadow = Shadow(
+                                    color = if (overlay.style == TextStylePreset.FIRE_RED) Color.White else Color.Black,
+                                    blurRadius = 10f
+                                )
+                            )
+                        } else TextStyle.Default,
                         modifier = Modifier
                             .align(align)
-                            .padding(horizontal = 16.dp, vertical = 28.dp)
+                            .padding(horizontal = 16.dp, vertical = 24.dp)
+                            .then(pillModifier)
                     )
                 }
         }

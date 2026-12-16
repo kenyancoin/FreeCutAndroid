@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.RectF
 import android.graphics.Typeface
 import android.media.MediaScannerConnection
 import android.os.Build
@@ -22,6 +23,8 @@ import androidx.media3.common.MimeTypes
 import androidx.media3.common.audio.SpeedProvider
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.Contrast
+import androidx.media3.effect.HslAdjustment
 import androidx.media3.effect.MatrixTransformation
 import androidx.media3.effect.OverlayEffect
 import androidx.media3.effect.Presentation
@@ -42,8 +45,10 @@ import androidx.media3.transformer.Transformer
 import com.freecut.app.data.AspectRatio
 import com.freecut.app.data.AudioTrackItem
 import com.freecut.app.data.FilterType
+import com.freecut.app.data.FitMode
 import com.freecut.app.data.StickerItem
 import com.freecut.app.data.TextOverlayItem
+import com.freecut.app.data.TextStylePreset
 import com.freecut.app.data.TransitionType
 import com.freecut.app.data.VideoClip
 import java.io.File
@@ -73,6 +78,74 @@ object VideoExportEngine {
         }
     }
 
+    fun buildColorAndFilterEffects(clip: VideoClip): List<Effect> {
+        val list = mutableListOf<Effect>()
+
+        when (clip.filter) {
+            FilterType.NONE -> Unit
+            FilterType.GRAYSCALE -> list.add(RgbFilter.createGrayscaleFilter())
+            FilterType.WARM_SUNSET -> list.add(
+                RgbAdjustment.Builder().setRedScale(1.24f).setGreenScale(1.04f).setBlueScale(0.76f).build()
+            )
+            FilterType.VIVID_NATURE -> list.add(
+                RgbAdjustment.Builder().setRedScale(0.95f).setGreenScale(1.20f).setBlueScale(1.02f).build()
+            )
+            FilterType.COOL_SNOW -> list.add(
+                RgbAdjustment.Builder().setRedScale(0.86f).setGreenScale(1.02f).setBlueScale(1.24f).build()
+            )
+            FilterType.TEAL_ORANGE -> {
+                list.add(RgbAdjustment.Builder().setRedScale(1.16f).setGreenScale(0.98f).setBlueScale(1.14f).build())
+                list.add(Contrast(0.18f))
+            }
+            FilterType.RETRO_FILM -> {
+                list.add(RgbAdjustment.Builder().setRedScale(1.18f).setGreenScale(1.06f).setBlueScale(0.82f).build())
+                list.add(Contrast(-0.12f))
+            }
+            FilterType.CYBERPUNK -> {
+                list.add(HslAdjustment.Builder().adjustHue(45f).adjustSaturation(45f).build())
+                list.add(Contrast(0.22f))
+            }
+            FilterType.MOODY_DARK -> {
+                list.add(HslAdjustment.Builder().adjustSaturation(-25f).adjustLightness(-12f).build())
+                list.add(Contrast(0.25f))
+            }
+            FilterType.WARM_PEACH -> list.add(
+                RgbAdjustment.Builder().setRedScale(1.18f).setGreenScale(1.05f).setBlueScale(0.92f).build()
+            )
+            FilterType.DREAMY_FADE -> {
+                list.add(HslAdjustment.Builder().adjustLightness(10f).adjustSaturation(12f).build())
+                list.add(Contrast(-0.18f))
+            }
+            FilterType.HIGH_DRAMA -> {
+                list.add(HslAdjustment.Builder().adjustSaturation(22f).build())
+                list.add(Contrast(0.38f))
+            }
+        }
+
+        val adj = clip.adjustments
+        if (adj.hue != 0f || adj.saturation != 0f || adj.brightness != 0f) {
+            list.add(
+                HslAdjustment.Builder()
+                    .adjustHue(adj.hue.coerceIn(-180f, 180f))
+                    .adjustSaturation(adj.saturation.coerceIn(-100f, 100f))
+                    .adjustLightness(adj.brightness.coerceIn(-100f, 100f))
+                    .build()
+            )
+        }
+        if (adj.contrast != 0f) {
+            list.add(Contrast(adj.contrast.coerceIn(-0.9f, 0.9f)))
+        }
+        if (adj.warmth > 0.01f) {
+            list.add(
+                RgbAdjustment.Builder()
+                    .setRedScale(1f + adj.warmth * 0.25f)
+                    .setBlueScale(1f - adj.warmth * 0.22f)
+                    .build()
+            )
+        }
+        return list
+    }
+
     fun export(
         context: Context,
         clips: List<VideoClip>,
@@ -80,6 +153,7 @@ object VideoExportEngine {
         stickers: List<StickerItem>,
         music: AudioTrackItem?,
         aspectRatio: AspectRatio,
+        fitMode: FitMode,
         onProgress: (Float) -> Unit,
         onSuccess: (String) -> Unit,
         onError: (String) -> Unit
@@ -93,6 +167,12 @@ object VideoExportEngine {
         val tempFile = File(context.cacheDir, "freecut_export_${System.currentTimeMillis()}.mp4")
         if (tempFile.exists()) tempFile.delete()
 
+        val presentationLayout = if (fitMode == FitMode.FILL) {
+            Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+        } else {
+            Presentation.LAYOUT_SCALE_TO_FIT
+        }
+
         val editedItems = clips.map { clip ->
             val mediaItem = MediaItem.Builder()
                 .setUri(clip.uri)
@@ -105,13 +185,8 @@ object VideoExportEngine {
                 .build()
 
             val videoEffects = mutableListOf<Effect>()
-            videoEffects.add(
-                Presentation.createForAspectRatio(
-                    aspectRatio.ratio,
-                    Presentation.LAYOUT_SCALE_TO_FIT
-                )
-            )
-            filterToEffect(clip.filter)?.let { videoEffects.add(it) }
+            videoEffects.add(Presentation.createForAspectRatio(aspectRatio.ratio, presentationLayout))
+            videoEffects.addAll(buildColorAndFilterEffects(clip))
             transitionToEffect(clip.transition, (clip.trimEndMs - clip.trimStartMs) * 1000L)?.let {
                 videoEffects.add(it)
             }
@@ -142,12 +217,12 @@ object VideoExportEngine {
 
         val overlays = mutableListOf<TextureOverlay>()
         textOverlays.forEach { item ->
-            val bmp = renderTextBitmap(item.text, item.colorArgb)
+            val bmp = renderStyledTextBitmap(item)
             val ndcY = (1f - (item.verticalFraction * 2f)).coerceIn(-0.88f, 0.88f)
             val settings = StaticOverlaySettings.Builder()
                 .setBackgroundFrameAnchor(0f, ndcY)
                 .setOverlayFrameAnchor(0f, 0f)
-                .setScale(0.75f, 0.14f)
+                .setScale(0.78f, 0.16f)
                 .build()
             overlays.add(BitmapOverlay.createStaticBitmapOverlay(bmp, settings))
         }
@@ -230,26 +305,6 @@ object VideoExportEngine {
         mainHandler.post(progressRunnable)
     }
 
-    private fun filterToEffect(filter: FilterType): Effect? = when (filter) {
-        FilterType.NONE -> null
-        FilterType.GRAYSCALE -> RgbFilter.createGrayscaleFilter()
-        FilterType.WARM_SUNSET -> RgbAdjustment.Builder()
-            .setRedScale(1.22f)
-            .setGreenScale(1.04f)
-            .setBlueScale(0.78f)
-            .build()
-        FilterType.VIVID_NATURE -> RgbAdjustment.Builder()
-            .setRedScale(0.95f)
-            .setGreenScale(1.18f)
-            .setBlueScale(1.02f)
-            .build()
-        FilterType.COOL_SNOW -> RgbAdjustment.Builder()
-            .setRedScale(0.86f)
-            .setGreenScale(1.02f)
-            .setBlueScale(1.24f)
-            .build()
-    }
-
     private fun transitionToEffect(transition: TransitionType, clipDurationUs: Long): Effect? = when (transition) {
         TransitionType.NONE -> null
         TransitionType.FADE_BLACK -> FadeBlackRgbMatrix(clipDurationUs)
@@ -260,31 +315,48 @@ object VideoExportEngine {
         }
     }
 
-    private fun renderTextBitmap(text: String, colorArgb: Int): Bitmap {
-        val width = 900
-        val height = 180
+    private fun renderStyledTextBitmap(item: TextOverlayItem): Bitmap {
+        val width = 960
+        val height = 200
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(bitmap)
 
-        val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = Color.argb(220, 0, 0, 0)
-            textSize = 68f
-            textAlign = Paint.Align.CENTER
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-            style = Paint.Style.STROKE
-            strokeWidth = 10f
+        val typefaceStyle = if (item.style == TextStylePreset.CINEMA_SERIF) {
+            Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+        } else {
+            Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
+
         val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = colorArgb
-            textSize = 68f
+            color = item.style.textColorHex
+            textSize = 70f
             textAlign = Paint.Align.CENTER
-            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+            typeface = typefaceStyle
             style = Paint.Style.FILL
         }
 
+        item.style.bgColorHex?.let { bgColor ->
+            val textW = fillPaint.measureText(item.text)
+            val padX = 44f
+            val left = (width / 2f - textW / 2f - padX).coerceAtLeast(16f)
+            val right = (width / 2f + textW / 2f + padX).coerceAtMost(width - 16f)
+            val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = bgColor }
+            canvas.drawRoundRect(RectF(left, 34f, right, height - 34f), 26f, 26f, bgPaint)
+        }
+
         val y = height / 2f - (fillPaint.descent() + fillPaint.ascent()) / 2f
-        canvas.drawText(text, width / 2f, y, strokePaint)
-        canvas.drawText(text, width / 2f, y, fillPaint)
+        if (item.style.bgColorHex == null) {
+            val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = if (item.style == TextStylePreset.FIRE_RED) Color.WHITE else Color.argb(230, 0, 0, 0)
+                textSize = 70f
+                textAlign = Paint.Align.CENTER
+                typeface = typefaceStyle
+                style = Paint.Style.STROKE
+                strokeWidth = 10f
+            }
+            canvas.drawText(item.text, width / 2f, y, strokePaint)
+        }
+        canvas.drawText(item.text, width / 2f, y, fillPaint)
         return bitmap
     }
 
@@ -315,9 +387,7 @@ object VideoExportEngine {
                 ?: throw IllegalStateException("Could not create MediaStore entry.")
 
             resolver.openOutputStream(uri)?.use { out ->
-                FileInputStream(sourceFile).use { input ->
-                    input.copyTo(out)
-                }
+                FileInputStream(sourceFile).use { input -> input.copyTo(out) }
             }
             values.clear()
             values.put(MediaStore.Video.Media.IS_PENDING, 0)
